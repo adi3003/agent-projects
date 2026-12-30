@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SQL Assistant</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+  #question{flex:1;min-width:200px}
+  #sql,#own-sql{margin-top:14px}
+  #own-sql{font:.88rem/1.5 ui-monospace,Consolas,monospace}
+  .attacks{display:grid;gap:8px;margin-top:14px}
+  .attacks button{text-align:left;font:.84rem/1.45 ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
+  .scroll{margin-top:14px;max-height:420px;overflow:auto}
+  details{margin-top:18px}summary{cursor:pointer;font-weight:600;margin-bottom:10px}
+  .verdict{margin:14px 0 0}
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>SQL Assistant</h1>
+  <p class="soft">Ask about the sales of a small coffee shop chain. The app writes the SQL, checks that it only reads, and shows both.</p>
+  <span class="tag" id="mode"></span>
+</header>
+<main class="grid">
+  <section class="card">
+    <h2>Ask in plain words</h2>
+    <form class="row" id="form" style="margin-top:0">
+      <input type="text" id="question" maxlength="500" placeholder="Which shop earned the most money?" aria-label="Your question">
+      <button id="send">Ask</button>
+    </form>
+    <div class="row" id="ideas"></div>
+    <div class="status" id="status" role="status"></div>
+    <div id="answer" aria-live="polite"></div>
+  </section>
+  <section class="card">
+    <h2>Try to break it</h2>
+    <p class="soft">Type your own SQL, or press one of these harmful queries. They go through the same checks as the SQL from the language model.</p>
+    <textarea id="own-sql" rows="3" maxlength="5000" aria-label="Your SQL" spellcheck="false">SELECT * FROM shops</textarea>
+    <div class="row"><button id="run">Run SQL</button></div>
+    <div id="own-result" aria-live="polite"></div>
+    <div class="attacks" id="attacks"></div>
+    <details><summary>Tables in the database</summary><pre id="schema"></pre></details>
+  </section>
+</main>
+<script src="/static/ui.js"></script>
+<script>
+const VERDICTS = { ok: "Only reads, allowed", blocked: "Blocked", error: "SQL mistake", no_query: "No query" };
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function post(url, body) {
+  return callApi(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json());
+}
+
+function table(result) {
+  const head = element("tr", ""), body = document.createElement("tbody");
+  result.columns.forEach((name) => head.append(element("th", name)));
+  for (const row of result.rows) {
+    const line = element("tr", "");
+    for (const value of row) {
+      const number = typeof value === "number";
+      line.append(element("td", value === null ? "empty" : number ? value.toLocaleString("en-IN") : value, number ? "num" : value === null ? "soft" : ""));
+    }
+    body.append(line);
+  }
+  const all = document.createElement("table"), box = element("div", "", "scroll");
+  all.append(document.createElement("thead"), body);
+  all.firstChild.append(head);
+  box.append(all);
+  return box;
+}
+
+// Fills a box with the verdict, the rows and, for questions, the SQL.
+function show(box, result, withSql) {
+  const verdict = element("p", "", "verdict");
+  verdict.append(element("span", VERDICTS[result.status], "tag" + (result.status === "ok" ? "" : " bad")), " " + (result.message || result.explanation));
+  box.replaceChildren(verdict);
+  if (result.status === "ok") {
+    box.append(result.rows.length ? table(result) : element("p", "The query found no rows.", "soft"));
+    if (result.more_rows) box.append(element("p", `Only the first ${result.rows.length} rows are shown.`, "soft"));
+  }
+  if (withSql && result.sql) box.append(element("pre", result.sql));
+}
+
+async function ask(question) {
+  $("question").value = question;
+  $("send").disabled = true;
+  $("answer").replaceChildren();
+  setStatus("Writing and checking the SQL…", "busy");
+  try {
+    const result = await post("/api/ask", { question });
+    show($("answer"), result, true);
+    setStatus(`${result.seconds} s${result.tries > 1 ? ", second try after an SQL mistake" : ""}`);
+  } catch (error) { setStatus(error.message, "error"); }
+  $("send").disabled = false;
+}
+
+async function runSql(sql) {
+  $("own-sql").value = sql;
+  $("run").disabled = true;
+  $("own-result").replaceChildren(element("p", "Running…", "status busy"));
+  try { show($("own-result"), await post("/api/run", { sql }), false); }
+  catch (error) { $("own-result").replaceChildren(element("p", error.message, "status error")); }
+  $("run").disabled = false;
+}
+
+function buttons(box, texts, action) {
+  $(box).replaceChildren(...texts.map((text) => {
+    const button = element("button", text, "quiet");
+    button.onclick = () => action(text);
+    return button;
+  }));
+}
+
+$("form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if ($("question").value.trim()) ask($("question").value.trim());
+});
+$("run").onclick = () => runSql($("own-sql").value);
+callApi("/api/info").then((r) => r.json()).then((info) => {
+  $("schema").textContent = info.schema;
+  buttons("ideas", info.questions, ask);
+  buttons("attacks", info.attacks, runSql);
+}).catch((error) => setStatus(error.message, "error"));
+callApi("/api/health").then((r) => r.json()).then((h) => {
+  $("mode").textContent = h.mode === "llm" ? "SQL written by " + h.model : "Demo mode: fixed example questions, no language model";
+});
+</script>
+</body>
+</html>
