@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tool Agent with Approval</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+  #text{flex:1;min-width:200px}
+  .steps{list-style:none;margin:16px 0 0;padding:0;display:grid;gap:10px}
+  .steps li{border:1px solid var(--line);border-radius:8px;padding:10px 12px;font-size:.92rem}
+  .steps .soft{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0}
+  .approval{border:2px solid var(--accent);border-radius:var(--radius);padding:16px;margin-top:16px}
+  .approval.danger{border-color:var(--bad)}
+  .approval dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 14px;margin:0 0 10px}
+  .approval dt{color:var(--soft)}.approval dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+  .answer{font-size:1.1rem;margin:16px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+  h2+table{margin-bottom:22px}td{overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>Tool Agent with Approval</h1>
+  <p class="soft">An office assistant that looks things up by itself, but stops and asks you before it changes anything.</p>
+  <span class="tag" id="mode"></span>
+</header>
+<main class="grid">
+  <section class="card">
+    <h2>What should it do?</h2>
+    <form class="row" id="form" style="margin-top:0">
+      <input type="text" id="text" maxlength="1000" placeholder="Add lunch with Kabir tomorrow at 13:00" aria-label="Your request">
+      <button id="send">Go</button>
+    </form>
+    <div class="row" id="ideas"></div>
+    <div class="status" id="status" role="status"></div>
+    <ol class="steps" id="steps"></ol>
+    <div id="next" aria-live="polite"></div>
+  </section>
+  <section class="card">
+    <h2>Calendar <span class="soft" id="today"></span></h2>
+    <table><tbody id="events"></tbody></table>
+    <h2>Sent e-mails</h2>
+    <p class="soft" id="no-mail">Nothing sent. This sample office never sends real e-mails.</p>
+    <table><tbody id="outbox"></tbody></table>
+    <div class="row"><button class="quiet" id="reset">Start again with the sample office</button></div>
+  </section>
+</main>
+<script src="/static/ui.js"></script>
+<script>
+const IDEAS = ["What is on my calendar today?", "Add lunch with Kabir tomorrow at 13:00", "Tell Meera that the March report comes on Thursday", "Cancel the dentist today", "What is new in my inbox?"];
+const STATUS = { done: "done", refused: "you said no", problem: "not possible" };
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function post(url, body) {
+  return callApi(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) }).then((r) => r.json());
+}
+
+const toolName = (name) => name.replaceAll("_", " ");
+const line = (...cells) => { const row = element("tr", ""); row.append(...cells.map((cell) => element("td", cell))); return row; };
+
+function showOffice(office) {
+  $("today").textContent = "(today is " + office.today + ")";
+  $("events").replaceChildren(...office.events.map((e) => line(e.date, e.time, e.title)));
+  $("outbox").replaceChildren(...office.outbox.map((m) => line(m.to, m.subject, m.body)));
+  $("no-mail").hidden = office.outbox.length > 0;
+}
+
+function showSteps(steps) {
+  $("steps").replaceChildren(...steps.map((step) => {
+    const row = element("li", "");
+    const values = Object.values(step.args).join(", ");
+    row.append(element("span", STATUS[step.status], "tag" + (step.status === "done" ? "" : " bad")),
+      ` ${toolName(step.tool)}${values ? ": " + values : ""}`, element("p", step.result, "soft"));
+    return row;
+  }));
+}
+
+// The card shows every value of the action, because the yes counts for exactly these values.
+function approvalCard(report) {
+  const { action } = report;
+  const card = element("div", "", "approval" + (action.warning ? " danger" : ""));
+  card.append(element("h2", "May I do this? " + toolName(action.name)));
+  const list = document.createElement("dl");
+  for (const [name, value] of Object.entries(action.args)) list.append(element("dt", toolName(name)), element("dd", value));
+  card.append(list);
+  if (action.warning) card.append(element("p", action.warning, "tag bad"));
+  const row = element("div", "", "row");
+  for (const [label, approve, style] of [["Yes, do it", true, ""], ["No", false, "quiet"]]) {
+    const button = element("button", label, style);
+    button.onclick = () => work("/api/decide", { run_id: report.run_id, action_id: action.id, approve });
+    row.append(button);
+  }
+  card.append(row);
+  return card;
+}
+
+async function work(url, body) {
+  $("send").disabled = true;
+  $("next").replaceChildren();
+  setStatus("Working…", "busy");
+  try {
+    const report = await post(url, body);
+    showSteps(report.steps);
+    showOffice(report.office);
+    const waiting = report.status === "waiting";
+    $("next").replaceChildren(waiting ? approvalCard(report) : element("p", report.answer, "answer"));
+    setStatus(waiting ? "Stopped. Nothing is changed until you say yes." : "Finished.");
+  } catch (error) {
+    setStatus(error.message, "error");
+    callApi("/api/office").then((r) => r.json()).then(showOffice).catch(() => {});   // show what was really done
+  }
+  $("send").disabled = false;
+}
+
+function ask(text) {
+  $("text").value = text;
+  $("steps").replaceChildren();
+  work("/api/ask", { text });
+}
+
+$("form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if ($("text").value.trim()) ask($("text").value.trim());
+});
+$("ideas").replaceChildren(...IDEAS.map((text) => {
+  const button = element("button", text, "quiet");
+  button.onclick = () => ask(text);
+  return button;
+}));
+$("reset").onclick = async () => {
+  try {
+    showOffice(await post("/api/reset"));
+    $("steps").replaceChildren();
+    $("next").replaceChildren();
+    setStatus("The sample office is back.");
+  } catch (error) { setStatus(error.message, "error"); }
+};
+callApi("/api/office").then((r) => r.json()).then(showOffice).catch((error) => setStatus(error.message, "error"));
+callApi("/api/health").then((r) => r.json()).then((h) => {
+  $("mode").textContent = h.mode === "llm" ? "Decisions by " + h.model : "Demo mode: fixed plans for the examples, no language model";
+});
+</script>
+</body>
+</html>
