@@ -1,0 +1,15 @@
+[00:00] Ravi: Let's talk about version 2.1 of the reading app.
+[00:12] Lena: The dark mode is ready. The export to PDF still has a bug with long titles.
+[00:31] Ravi: How bad is it?
+[00:36] Lena: The title runs out of the page. I can fix the export bug by Thursday.
+[00:48] Ravi: Good. Sam, how are the tests?
+[00:55] Sam: Two tests fail on old phones. I'll check the old phones today.
+[01:10] Ravi: Then we go with Monday for the release. Everybody okay with Monday?
+[01:18] Lena: Monday works.
+[01:20] Sam: Monday is fine.
+[01:26] Ravi: We also decided to drop support for Android 8, right?
+[01:33] Sam: Yes, only three people still use it.
+[01:41] Ravi: Sam, please write the release notes before Monday.
+[01:47] Sam: Sure.
+[01:50] Lena: Maybe we could add audio books one day.
+[01:56] Ravi: One day, yes. Not now. That's all, thanks.

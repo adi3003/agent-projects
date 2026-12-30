@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meeting Summary</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+  .items{list-style:none;margin:0 0 22px;padding:0;display:grid;gap:12px}
+  .items li{border-left:3px solid var(--accent);padding:2px 0 2px 12px}
+  .items .tag{margin-right:6px}
+  .proof{display:block;width:100%;text-align:left;background:none;border:0;padding:3px 0 0;color:var(--soft);font-weight:400;font-size:.88rem;border-radius:4px}
+  .proof:hover{color:var(--accent);text-decoration:underline}
+  .line{display:grid;grid-template-columns:2.4em minmax(0,1fr);gap:8px;padding:5px 8px;border-radius:6px;font-size:.93rem;overflow-wrap:anywhere}
+  .line>span:first-child{color:var(--soft);text-align:right;font-variant-numeric:tabular-nums}
+  .line.shown{background:var(--tint);outline:2px solid var(--accent)}
+  details{margin-top:14px}summary{cursor:pointer;color:var(--soft);margin-bottom:8px}
+  #notes{margin-top:18px}
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>Meeting Summary</h1>
+  <p class="soft">Drop a transcript to get a summary, the decisions and the action items. Each one shows the line that proves it.</p>
+  <span class="tag" id="mode"></span>
+</header>
+<main class="grid">
+  <section class="card">
+    <label class="drop" id="drop"><strong>Drop a transcript here</strong> or click to choose
+      <span class="soft" style="display:block">.txt or .md, one line per person who speaks, like “Asha: Good evening”</span>
+      <input type="file" accept=".txt,.md"></label>
+    <div class="row" id="samples"></div>
+    <details><summary>Or paste the text</summary>
+      <textarea id="pasted" rows="6" aria-label="Transcript text" placeholder="Asha: Shall we start?"></textarea>
+      <div class="row"><button class="quiet" id="use-pasted">Use this text</button></div>
+    </details>
+    <div class="status" id="status" role="status"></div>
+    <div id="notes" aria-live="polite" hidden>
+      <h2>Summary</h2><ul class="items" id="summary"></ul>
+      <h2>Decisions</h2><ul class="items" id="decisions"></ul>
+      <h2>Action items</h2><ul class="items" id="actions"></ul>
+      <p class="soft" id="dropped"></p>
+      <button class="quiet" id="save">Download the notes</button>
+    </div>
+  </section>
+  <section class="card">
+    <h2>Transcript</h2>
+    <p class="soft" id="empty">The transcript will show here. Click a quote on the left to jump to its line.</p>
+    <div id="lines"></div>
+  </section>
+</main>
+<script src="/static/ui.js"></script>
+<script>
+const SAMPLES = { "garden_club.txt": "Garden club", "app_release.txt": "App release", "science_fair.txt": "Science fair" };
+let current = null;
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function showLine(number) {
+  document.querySelectorAll(".line.shown").forEach((line) => line.classList.remove("shown"));
+  const line = $("line-" + number);
+  line.classList.add("shown");
+  line.scrollIntoView({ block: "center" });
+}
+
+function showItems(id, items) {
+  $(id).replaceChildren(...items.map((item) => {
+    const row = element("li", "");
+    if (id === "actions") row.append(element("span", item.owner || "nobody named", "tag" + (item.owner ? "" : " bad")),
+      element("span", item.due || "no date", "tag" + (item.due ? "" : " bad")));
+    const proof = element("button", `Line ${item.line}: “${item.quote}”`, "proof");
+    proof.onclick = () => showLine(item.line);
+    row.append(item.text, proof);
+    return row;
+  }));
+  if (!items.length) $(id).append(element("li", "None found.", "soft"));
+}
+
+function showLines(lines) {
+  $("empty").hidden = true;
+  $("lines").replaceChildren(...lines.map((line) => {
+    const row = element("div", "", "line"), words = document.createElement("span");
+    row.id = "line-" + line.number;
+    if (line.speaker) words.append(element("strong", line.speaker + ": "));
+    words.append(line.text);
+    if (line.order) words.append(" ", element("span", "looks like an order to an AI, not used as proof", "tag bad"));
+    row.append(element("span", line.number), words);
+    return row;
+  }));
+}
+
+async function work(file) {
+  $("notes").hidden = true;
+  setStatus("Reading the transcript…", "busy");
+  const form = new FormData();
+  form.append("file", file);
+  try {
+    current = await (await callApi("/api/notes", { method: "POST", body: form })).json();
+    showLines(current.lines);
+    for (const id of ["summary", "decisions", "actions"]) showItems(id, current[id]);
+    $("dropped").textContent = current.dropped
+      ? `${current.dropped} item${current.dropped === 1 ? " was" : "s were"} left out, because no line of the transcript proves ${current.dropped === 1 ? "it" : "them"}.` : "";
+    $("notes").hidden = false;
+    setStatus(`${current.name}: ${current.lines.length} lines, ${current.seconds} s`);
+  } catch (error) { setStatus(error.message, "error"); }
+}
+
+$("save").onclick = () => {
+  const list = (items, write) => items.map((item) => `- ${write(item)}\n  > Line ${item.line}, ${item.speaker || "unknown"}: ${item.quote}`).join("\n") || "None found.";
+  download("notes.md", `# Notes: ${current.name}\n\n## Summary\n\n${list(current.summary, (i) => i.text)}\n\n## Decisions\n\n${list(current.decisions, (i) => i.text)}\n\n`
+    + `## Action items\n\n${list(current.actions, (i) => `**${i.owner || "Nobody named"}** (${i.due || "no date"}): ${i.text}`)}\n`, "text/markdown");
+};
+setupDrop("drop", work);
+$("use-pasted").onclick = () => work(new File([$("pasted").value], "pasted.txt", { type: "text/plain" }));
+$("samples").replaceChildren(...Object.entries(SAMPLES).map(([name, label]) => {
+  const button = element("button", label, "quiet");
+  button.onclick = async () => {
+    try { work(await loadSample(name)); } catch (error) { setStatus(error.message, "error"); }
+  };
+  return button;
+}));
+callApi("/api/health").then((r) => r.json()).then((h) => {
+  $("mode").textContent = h.mode === "llm" ? "Notes by " + h.model : "Demo mode: simple word rules, no language model";
+});
+</script>
+</body>
+</html>
