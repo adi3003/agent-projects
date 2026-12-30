@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Support Agent</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+  .chat{display:grid;gap:10px;min-height:150px;max-height:430px;overflow:auto;align-content:start;padding:2px}
+  .bubble{border:1px solid var(--line);border-radius:12px;padding:8px 13px;max-width:86%;justify-self:start;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--bg)}
+  .bubble.customer{justify-self:end;background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+  .bubble.person{border:2px solid var(--accent)}
+  .bubble small{display:block;color:var(--soft)}.bubble.customer small{color:inherit;opacity:.8}
+  #text{flex:1;min-width:180px}
+  .inside{border-top:1px solid var(--line);margin-top:18px;padding-top:14px;font-size:.92rem}
+  .inside ul{margin:6px 0 0;padding-left:20px}.inside li{overflow-wrap:anywhere;margin-bottom:4px}
+  .waiting{border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:12px}
+  .waiting p{margin:0 0 8px;overflow-wrap:anywhere}
+  td{overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>Support Agent</h1>
+  <p class="soft">Chat with the assistant of Blue Kettle, an invented kitchen shop. It answers from the shop's data, opens tickets, and passes hard cases to a person.</p>
+  <span class="tag" id="mode"></span>
+</header>
+<main class="grid">
+  <section class="card">
+    <h2>Customer chat</h2>
+    <div class="chat" id="chat" aria-live="polite"><p class="soft">Hello! How can I help you today?</p></div>
+    <form class="row" id="form">
+      <input type="text" id="text" maxlength="1000" placeholder="Write a message" aria-label="Your message">
+      <button id="send">Send</button>
+    </form>
+    <div class="row" id="ideas"></div>
+    <div class="status" id="status" role="status"></div>
+    <div class="inside" id="inside" hidden>
+      <strong>What the agent remembers</strong>
+      <div class="soft" id="facts"></div>
+      <strong>Tools used for the last message</strong>
+      <ul class="soft" id="steps"></ul>
+    </div>
+    <div class="row"><button class="quiet" id="new">Start a new chat</button></div>
+  </section>
+  <section class="card">
+    <h2>Support desk</h2>
+    <p class="soft">The other side: what the team of the shop sees.</p>
+    <div id="waiting"></div>
+    <h2>Tickets</h2>
+    <p class="soft" id="no-tickets">No tickets yet.</p>
+    <div class="scroll"><table><tbody id="tickets"></tbody></table></div>
+  </section>
+</main>
+<script src="/static/ui.js"></script>
+<script>
+const IDEAS = ["Where is my order K1002?", "My e-mail is meera@sunmail.example", "My kettle from order K1001 arrived broken", "How long can I return an item?", "I want to talk to a person"];
+const WHO = { customer: "You", bot: "Assistant", person: "Person from the team" };
+let sessionId = "";
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function post(url, body) {
+  return callApi(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json());
+}
+
+function showChat(chat) {
+  $("chat").replaceChildren(...chat.messages.map((message) => {
+    const bubble = element("div", "", "bubble " + message.by);
+    bubble.append(element("small", WHO[message.by]), message.text);
+    return bubble;
+  }));
+  $("chat").scrollTop = $("chat").scrollHeight;
+  $("facts").textContent = `E-mail: ${chat.facts.email || "not given yet"}. Orders: ${chat.facts.orders.join(", ") || "not given yet"}.`;
+  $("steps").replaceChildren(...(chat.steps.length ? chat.steps.map((step) => element("li", `${step.tool.replaceAll("_", " ")}: ${step.result}`)) : [element("li", "none")]));
+  $("inside").hidden = false;
+}
+
+async function showDesk() {
+  const desk = await (await callApi("/api/desk")).json();
+  $("no-tickets").hidden = desk.tickets.length > 0;
+  $("tickets").replaceChildren(...desk.tickets.map((ticket) => {
+    const row = element("tr", "");
+    row.append(element("td", ticket.id), element("td", ticket.order_id), element("td", ticket.problem));
+    return row;
+  }));
+  $("waiting").replaceChildren(...desk.chats.map(waitingChat));
+  if (!desk.chats.length) $("waiting").append(element("p", "No chat is waiting for a person."));
+}
+
+function waitingChat(chat) {
+  const box = element("div", "", "waiting"), row = element("div", "", "row");
+  const last = chat.messages.filter((message) => message.by === "customer").at(-1);
+  const input = document.createElement("input");
+  input.type = "text";
+  input.maxLength = 1000;
+  input.placeholder = "Answer as a person";
+  input.setAttribute("aria-label", "Answer as a person");
+  input.style.flex = "1";
+  for (const [label, giveBack, style] of [["Reply", false, ""], ["Reply and give back to the assistant", true, "quiet"]]) {
+    const button = element("button", label, style);
+    button.onclick = async () => {
+      try {
+        const updated = await post("/api/desk/reply", { session_id: chat.session_id, text: input.value, give_back: giveBack });
+        if (updated.session_id === sessionId) { showChat(updated); setStatus(giveBack ? "The assistant answers again." : ""); }
+        await showDesk();
+      } catch (error) { setStatus(error.message, "error"); }
+    };
+    row.append(button);
+  }
+  box.append(element("span", "waiting for a person", "tag bad"), element("p", chat.reason), element("p", `Customer: “${last ? last.text : ""}”`, "soft"),
+             ...chat.notes.map((note) => element("p", `Note on order ${note}`, "soft")), input, row);
+  return box;
+}
+
+async function send(text) {
+  $("text").value = "";
+  $("send").disabled = true;
+  setStatus("The assistant is working…", "busy");
+  try {
+    const chat = await post("/api/chat", { session_id: sessionId, text });
+    sessionId = chat.session_id;
+    showChat(chat);
+    setStatus(chat.status === "person" ? "A person will answer. Reply in the support desk to play the team." : "");
+    await showDesk();
+  } catch (error) { setStatus(error.message, "error"); $("text").value = text; }
+  $("send").disabled = false;
+}
+
+$("form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if ($("text").value.trim()) send($("text").value.trim());
+});
+$("ideas").replaceChildren(...IDEAS.map((text) => {
+  const button = element("button", text, "quiet");
+  button.onclick = () => send(text);
+  return button;
+}));
+$("new").onclick = () => {
+  sessionId = "";
+  $("chat").replaceChildren(element("p", "Hello! How can I help you today?", "soft"));
+  $("inside").hidden = true;
+  setStatus("");
+};
+showDesk().catch((error) => setStatus(error.message, "error"));
+callApi("/api/health").then((r) => r.json()).then((h) => {
+  $("mode").textContent = h.mode === "llm" ? "Replies by " + h.model : "Demo mode: simple word rules, no language model";
+});
+</script>
+</body>
+</html>
