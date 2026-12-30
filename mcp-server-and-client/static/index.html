@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MCP Server and Client</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+  #question{flex:1;min-width:200px}
+  .answer{font-size:1.1rem;margin:14px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+  .call{margin-top:14px}.call p{margin:0 0 8px;overflow-wrap:anywhere}
+  .tool{border-top:1px solid var(--line);padding-top:16px;margin-top:16px}
+  .tool:first-child{border:0;margin:0;padding:0}
+  .tool .fields{display:grid;gap:10px;margin:10px 0}
+  code{font:.92em ui-monospace,Consolas,monospace}
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>MCP Server and Client</h1>
+  <p class="soft">A recipe box whose tools live in a separate MCP server. This page finds and calls them only through the Model Context Protocol.</p>
+  <span class="tag" id="mode"></span>
+</header>
+<main class="grid">
+  <section class="card">
+    <h2>Ask about the recipes</h2>
+    <form class="row" id="form" style="margin-top:0">
+      <input type="text" id="question" maxlength="500" placeholder="What can I cook with rice?" aria-label="Your question">
+      <button id="send">Ask</button>
+    </form>
+    <div class="row" id="ideas"></div>
+    <div class="status" id="status" role="status"></div>
+    <div id="result" aria-live="polite"></div>
+  </section>
+  <section class="card">
+    <h2>Tools the server offers</h2>
+    <p class="soft" id="server">Connecting…</p>
+    <div id="tools"></div>
+  </section>
+</main>
+<script src="/static/ui.js"></script>
+<script>
+const IDEAS = ["What can I cook with rice?", "How do I make Banana Pancakes for 3 people?", "Shopping list for Lemon Rice and Vegetable Pulao for 4 people", "What do visitors say about Cucumber Salad?"];
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function post(url, body) {
+  return callApi(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json());
+}
+
+// One tool call: what was sent and what came back.
+function callBox(call) {
+  const box = element("div", "", "call"), line = document.createElement("p");
+  line.append(element("span", call.ok ? "tool called" : "tool refused", "tag" + (call.ok ? "" : " bad")), " ",
+    element("code", `${call.tool}(${JSON.stringify(call.arguments)})`));
+  box.append(line, element("pre", call.data ? JSON.stringify(call.data, null, 2) : call.text));
+  return box;
+}
+
+async function ask(question) {
+  $("question").value = question;
+  $("send").disabled = true;
+  $("result").replaceChildren();
+  setStatus("Working…", "busy");
+  try {
+    const data = await post("/api/ask", { question });
+    $("result").append(element("p", data.answer, "answer"), ...data.calls.map(callBox));
+    setStatus(`${data.calls.length} tool call${data.calls.length === 1 ? "" : "s"}, ${data.seconds} s`);
+  } catch (error) { setStatus(error.message, "error"); }
+  $("send").disabled = false;
+}
+
+// Turns the text of a field into the type that the tool wants.
+function convert(text, type) {
+  if (type === "integer") return Number(text);
+  if (type === "array") return text.split(",").map((part) => part.trim()).filter(Boolean);
+  return text;
+}
+
+// Builds a form from the input schema that the server sent, so new tools show up without changing this page.
+function toolForm(tool) {
+  const form = element("form", "", "tool"), fields = element("div", "", "fields"), output = document.createElement("div");
+  form.append(element("strong", tool.name), element("div", tool.description, "soft"), fields);
+  for (const [name, about] of Object.entries(tool.input_schema.properties || {})) {
+    const label = element("label", `${name}: ${about.description || about.type}${about.type === "array" ? ", with commas between them" : ""}`, "field");
+    const input = document.createElement("input");
+    input.type = about.type === "integer" ? "number" : "text";
+    input.name = name;
+    input.value = about.default ?? "";
+    label.append(input);
+    fields.append(label);
+  }
+  form.append(element("button", "Call " + tool.name, "quiet"), output);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const args = {};
+    for (const [name, about] of Object.entries(tool.input_schema.properties || {}))
+      if (form.elements[name].value.trim()) args[name] = convert(form.elements[name].value, about.type);
+    try { output.replaceChildren(callBox(await post("/api/call", { name: tool.name, arguments: args }))); }
+    catch (error) { output.replaceChildren(element("p", error.message, "status error")); }
+  });
+  return form;
+}
+
+$("form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if ($("question").value.trim()) ask($("question").value.trim());
+});
+$("ideas").replaceChildren(...IDEAS.map((text) => {
+  const button = element("button", text, "quiet");
+  button.onclick = () => ask(text);
+  return button;
+}));
+callApi("/api/tools").then((r) => r.json()).then((data) => {
+  $("server").textContent = `Connected to “${data.server}”, protocol version ${data.protocol}.`;
+  $("tools").replaceChildren(...data.tools.map(toolForm));
+}).catch((error) => { $("server").textContent = error.message; });
+callApi("/api/health").then((r) => r.json()).then((h) => {
+  $("mode").textContent = h.mode === "llm" ? "Tools picked by " + h.model : "Demo mode: fixed tool calls, no language model";
+});
+</script>
+</body>
+</html>
