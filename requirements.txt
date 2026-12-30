@@ -1,0 +1,12 @@
+# Web app
+fastapi
+uvicorn
+python-multipart
+httpx
+
+# Agents (mcp 2 needs Python 3.11 or newer)
+langgraph>=1.0,<2
+mcp>=2.4,<3
+
+# Tests
+pytest
